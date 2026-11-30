@@ -709,6 +709,8 @@ static nta_incoming_t *incoming_find(nta_agent_t const *agent,
 				     nta_incoming_t **ack,
 				     nta_incoming_t **cancel);
 static int incoming_reply(nta_incoming_t *irq, msg_t *msg, sip_t *sip);
+static int incoming_sent_by_tpn(nta_incoming_t const *irq, tp_name_t *tpn);
+static int incoming_tport_gone(tport_t const *tp);
 su_inline int incoming_recv(nta_incoming_t *irq, msg_t *msg, sip_t *sip,
 				tport_t *tport);
 su_inline int incoming_ack(nta_incoming_t *irq, msg_t *msg, sip_t *sip,
@@ -6919,6 +6921,33 @@ int nta_incoming_mreply(nta_incoming_t *irq, msg_t *msg)
 
 
 
+/** Transport name for sending a response on a new connection.
+ *
+ * RFC 3261 section 18.2.2: if the TCP/TLS connection the request arrived on
+ * is no longer open, open a new connection to the Via "received" address
+ * using the sent-by port. rport (RFC 3581) applies to unreliable transports
+ * only, and the source port of a closed connection is not listening.
+ * WebSocket peers cannot accept connections, so they are excluded.
+ */
+static int incoming_sent_by_tpn(nta_incoming_t const *irq, tp_name_t *tpn)
+{
+  char const *proto;
+
+  if (irq->irq_default || !irq->irq_reliable_tp || !irq->irq_via)
+    return -1;
+
+  proto = sip_via_transport(irq->irq_via);
+  if (!su_casematch(proto, "tcp") && !su_casematch(proto, "tls"))
+    return -1;
+
+  return nta_tpn_by_via(tpn, irq->irq_via, NULL);
+}
+
+static int incoming_tport_gone(tport_t const *tp)
+{
+  return !tp || tport_is_closed(tp) || tport_is_shutdown(tp);
+}
+
 /** Send the response message.
  *
  * @note The ownership of msg is handled to incoming_reply().
@@ -6930,7 +6959,7 @@ int incoming_reply(nta_incoming_t *irq, msg_t *msg, sip_t *sip)
   int sending = 1;
   int *use_rport = NULL;
   int retry_without_rport = 0;
-  tp_name_t *tpn, default_tpn[1];
+  tp_name_t *tpn, default_tpn[1], sent_by_tpn[1];
 
   if (status == 408 &&
       irq->irq_method != sip_method_invite &&
@@ -6958,6 +6987,19 @@ int incoming_reply(nta_incoming_t *irq, msg_t *msg, sip_t *sip)
   }
   else {
     tpn = irq->irq_tpn;
+
+    /* The connection the request arrived on is gone: open a new one to the
+       sent-by address rather than failing (RFC 3261 section 18.2.2). */
+    if (incoming_tport_gone(irq->irq_tport) &&
+        incoming_sent_by_tpn(irq, sent_by_tpn) == 0) {
+      SU_DEBUG_3(("%s: connection closed, sending %u on a new connection to "
+                  "%s:%s;transport=%s\n", __func__, status,
+                  sent_by_tpn->tpn_host, sent_by_tpn->tpn_port,
+                  sent_by_tpn->tpn_proto));
+      tpn = sent_by_tpn;
+      tport_decref(&irq->irq_tport);
+      irq->irq_tport = tport_ref(tport_by_name(agent->sa_tports, tpn));
+    }
   }
 
   if (sip_complete_message(msg) < 0)
@@ -7000,6 +7042,10 @@ int incoming_reply(nta_incoming_t *irq, msg_t *msg, sip_t *sip)
 
 	if (err != EPIPE && err != ECONNREFUSED)
 	  break;
+	/* retrying the source port (rport) of a dead TCP/TLS connection
+	   can never succeed; retry on a new connection to sent-by instead */
+	if (tpn != sent_by_tpn && incoming_sent_by_tpn(irq, sent_by_tpn) == 0)
+	  tpn = sent_by_tpn;
 	tport_decref(&irq->irq_tport);
 	irq->irq_tport = tport_ref(tport_by_name(agent->sa_tports, tpn));
       }
