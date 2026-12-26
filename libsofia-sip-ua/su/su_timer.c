@@ -552,8 +552,8 @@ int su_timer_expire(su_timer_queue_t * const timers,
       /* su_duration() truncates to whole milliseconds, so a timer due in
        * less than 1 ms gives 0 here. Callers pass this value to poll() as
        * the wait time, and 0 makes the event loop spin on a non-blocking
-       * poll until the timer is due. Wait 1 ms instead: the timer fires at
-       * most 1 ms late. */
+       * poll until the timer is due. Wait 1 ms instead: the timer fires up
+       * to 1 ms later, plus the wake-up delay of the poll. */
       if (at == 0)
 	at = 1;
 
