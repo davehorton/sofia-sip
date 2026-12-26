@@ -236,6 +236,60 @@ int main(int argc, char *argv[])
     return 1;
   }
 
+  /* Wait time reported for a timer due in less than 1 ms.
+   * Uses explicit times, so it does not depend on the clock. */
+  {
+    su_timer_queue_t *q = su_task_timers(su_root_task(root));
+    su_time_t base = { 1000, 500000 }, when;
+    su_duration_t tout;
+    char const *failed = NULL;
+
+    t = su_timer_create(su_root_task(root), 1000);
+    if (!t) { perror("su_timer_create"); exit(1); }
+
+    when = base, when.tv_usec += 400;	/* due in 0.4 ms */
+    su_timer_set_at(t, increment, timing, when);
+
+    tout = SU_WAIT_FOREVER;
+    if (su_timer_expire(q, &tout, base) != 0 || tester->times != 0)
+      failed = "timer due in 0.4 ms fired early";
+    else if (tout != 1)
+      failed = "wait for timer due in 0.4 ms is not 1 ms";
+
+    tout = 0;				/* caller asked not to block */
+    su_timer_expire(q, &tout, base);
+    if (!failed && tout != 0)
+      failed = "zero wait requested by caller was raised";
+
+    tout = 500;
+    su_timer_expire(q, &tout, base);
+    if (!failed && tout != 1)
+      failed = "wait of 500 ms was not shortened to 1 ms";
+
+    when = base, when.tv_usec += 2500;	/* due in 2.5 ms */
+    su_timer_set_at(t, increment, timing, when);
+
+    tout = SU_WAIT_FOREVER;
+    su_timer_expire(q, &tout, base);
+    if (!failed && tout != 2)
+      failed = "wait for timer due in 2.5 ms is not 2 ms";
+
+    tout = SU_WAIT_FOREVER;		/* due now: fires, wait untouched */
+    if (su_timer_expire(q, &tout, when) != 1 || tester->times != 1 ||
+	tout != SU_WAIT_FOREVER) {
+      if (!failed)
+	failed = "timer did not fire when due";
+    }
+
+    tester->times = 0;
+    su_timer_destroy(t);
+
+    if (failed) {
+      fprintf(stderr, "%s: %s\n", argv0, failed);
+      return 1;
+    }
+  }
+
   /* Insert timers in order */
   timers = calloc(N, sizeof *timers);
   if (!timers) { perror("calloc"); exit(1); }
