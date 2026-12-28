@@ -1672,6 +1672,162 @@ TCase *check_tport_4(void)
 }
 
 /* ====================================================================== */
+/* 5 - TLS version floor, ciphers and handshake log */
+
+#define FS_CIPHERS "ECDHE+AESGCM:ECDHE+CHACHA20:DHE+AESGCM:ECDHE+AES"
+
+static char logged[64 * 1024];
+
+static void
+log_capture(void *stream, char const *fmt, va_list ap)
+{
+  size_t n = strlen(logged);
+
+  vsnprintf(logged + n, sizeof logged - n, fmt, ap);
+}
+
+static int
+count(char const *text)
+{
+  char const *s;
+  int n = 0;
+
+  for (s = logged; (s = strstr(s, text)); s += strlen(text))
+    n++;
+
+  return n;
+}
+
+/** Handshake with these limits: 0, or the reason the client saw */
+static int
+handshake(int p, char const *port, int version, char const *ciphers)
+{
+  struct peer pe[1];
+  SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
+  int rv, reason = 0;
+
+  fail_unless(ctx != NULL);
+  SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, NULL);
+  fail_unless(SSL_CTX_set_min_proto_version(ctx, version) == 1);
+  fail_unless(SSL_CTX_set_max_proto_version(ctx, version) == 1);
+  fail_unless(SSL_CTX_set_cipher_list(ctx, ciphers) == 1);
+
+  logged[0] = '\0';
+  ERR_clear_error();
+  rv = peer_open(pe, p, port, ctx);
+  if (rv)
+    reason = ERR_GET_REASON(ERR_peek_last_error());
+  ck_assert_msg(rv == 0 || reason, "handshake failed without a reason");
+  ERR_clear_error();
+  pump(100);
+  peer_close(pe);
+  pump(100);
+  SSL_CTX_free(ctx);
+
+  return reason;
+}
+
+START_TEST(tport_5_0)
+{
+  int p = secure_protos[_i];
+  unsigned level = tport_log->log_level;
+  char const *port;
+  tport_t *mr;
+  struct peer pe[1];
+
+  S2_CASE("tport-5.0", "TLS 1.2 floor with forward-secret ciphers",
+	  "Older versions and static-RSA key exchange are refused with the "
+	  "right alert; each handshake is logged once, with the peer");
+
+  mr = tport_tcreate((tp_stack_t *)stack_class, stack_class,
+		     s2base->root, TAG_END());
+  fail_unless(mr != NULL);
+  port = bind_server(mr, p,
+		     TPTAG_TLS_VERSION(TPTLS_VERSION_TLSv1_2),
+		     TPTAG_TLS_CIPHERS(FS_CIPHERS),
+		     TAG_END());
+
+  su_log_redirect(tport_log, log_capture, NULL);
+  su_log_set_level(tport_log, 1);
+
+  ck_assert_int_eq(handshake(p, port, TLS1_3_VERSION, "ALL"), 0);
+  ck_assert_int_eq(count("TLS connection accepted from 127.0.0.1:"), 1);
+  ck_assert_int_eq(count(": TLSv1.3 TLS_"), 1);
+  ck_assert_int_eq(count("TLS handshake "), 0);
+
+  ck_assert_int_eq(handshake(p, port, TLS1_2_VERSION, "ALL"), 0);
+  ck_assert_int_eq(count("TLS connection accepted from 127.0.0.1:"), 1);
+  ck_assert_int_eq(count(": TLSv1.2 ECDHE-"), 1);
+
+  ck_assert_int_eq(handshake(p, port, TLS1_2_VERSION, "kRSA:@SECLEVEL=0"),
+		   SSL_R_SSLV3_ALERT_HANDSHAKE_FAILURE);
+  ck_assert_int_eq(count("TLS handshake refused from 127.0.0.1:"), 1);
+  ck_assert_int_eq(count("no shared cipher"), 1);
+  ck_assert_int_eq(count("TLS connection accepted"), 0);
+
+  ck_assert_int_eq(handshake(p, port, TLS1_1_VERSION, "ALL:@SECLEVEL=0"),
+		   SSL_R_TLSV1_ALERT_PROTOCOL_VERSION);
+  ck_assert_int_eq(count("TLS handshake refused from 127.0.0.1:"), 1);
+  ck_assert_int_eq(count("unsupported protocol"), 1);
+
+  /* A TCP health check is not a refusal */
+  logged[0] = '\0';
+  fail_if(peer_open(pe, p, port, NULL));
+  pump(100);
+  peer_close(pe);
+  pump(500);
+  ck_assert_int_eq(count("TLS handshake refused"), 0);
+
+  su_log_redirect(tport_log, NULL, NULL);
+  su_log_set_level(tport_log, level);
+  wait_no_secondaries(mr, 7000);
+  tport_destroy(mr);
+  NO_STALL();
+}
+END_TEST
+
+START_TEST(tport_5_1)
+{
+  int p = secure_protos[_i];
+  char const *port;
+  tport_t *mr;
+
+  S2_CASE("tport-5.1", "TLS floor lowered on purpose",
+	  "TPTAG_TLS_VERSION with TLS 1.0 accepts a TLS 1.0 client");
+
+  mr = tport_tcreate((tp_stack_t *)stack_class, stack_class,
+		     s2base->root, TAG_END());
+  fail_unless(mr != NULL);
+  port = bind_server(mr, p,
+		     TPTAG_TLS_VERSION(TPTLS_VERSION_TLSv1 |
+				       TPTLS_VERSION_TLSv1_1 |
+				       TPTLS_VERSION_TLSv1_2),
+		     TPTAG_TLS_CIPHERS("ALL@SECLEVEL=0"),
+		     TAG_END());
+
+  ck_assert_int_eq(handshake(p, port, TLS1_VERSION, "ALL:@SECLEVEL=0"), 0);
+  ck_assert_int_eq(handshake(p, port, TLS1_2_VERSION, "ALL"), 0);
+
+  wait_no_secondaries(mr, 3000);
+  tport_destroy(mr);
+  NO_STALL();
+}
+END_TEST
+
+TCase *check_tport_5(void)
+{
+  TCase *tc = tcase_create("5 - TLS floor and handshake log");
+
+  tcase_add_checked_fixture(tc, setup, teardown);
+  tcase_set_timeout(tc, 30);
+
+  tcase_add_loop_test(tc, tport_5_0, 0, 2);
+  tcase_add_loop_test(tc, tport_5_1, 0, 2);
+
+  return tc;
+}
+
+/* ====================================================================== */
 
 static void usage(int exitcode)
 {
@@ -1714,6 +1870,7 @@ int main(int argc, char *argv[])
   suite_add_tcase(suite, check_tport_2());
   suite_add_tcase(suite, check_tport_3());
   suite_add_tcase(suite, check_tport_4());
+  suite_add_tcase(suite, check_tport_5());
 
   runner = srunner_create(suite);
 

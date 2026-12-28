@@ -831,6 +831,50 @@ tls_t *tls_init_secondary(tls_t *master, int sock, int accept)
   return tls;
 }
 
+/** Log a completed handshake on an accepted connection: one line at level 1. */
+void tls_log_accepted(SSL *ssl, char const *host, char const *port)
+{
+  char const *group = NULL;
+
+#if OPENSSL_VERSION_NUMBER >= 0x30200000L
+  group = SSL_get0_group_name(ssl);
+#endif
+
+  SU_DEBUG_1(("TLS connection accepted from %s:%s: %s %s %s\n",
+              host ? host : "?", port ? port : "?",
+              SSL_get_version(ssl), SSL_get_cipher_name(ssl),
+              group ? group : "-"));
+}
+
+/** Log a handshake that did not complete: one line at level 1.
+ *
+ * "refused" needs a reason from OpenSSL; a peer that just goes away, like a
+ * TCP health check, is only "failed". Drains the OpenSSL error queue.
+ */
+void tls_log_handshake_error(int accepted, char const *host, char const *port,
+                             int ssl_error)
+{
+  int e = errno, refused;
+  unsigned long err = ERR_get_error();
+  char const *reason = err ? ERR_reason_error_string(err) : NULL;
+
+  refused = accepted && err;
+#ifdef SSL_R_UNEXPECTED_EOF_WHILE_READING
+  if (ERR_GET_REASON(err) == SSL_R_UNEXPECTED_EOF_WHILE_READING)
+    refused = 0;
+#endif
+
+  if (!reason)
+    reason = ssl_error == SSL_ERROR_SYSCALL && e
+      ? strerror(e) : "connection closed by peer";
+
+  SU_DEBUG_1(("TLS handshake %s %s %s:%s: %s\n",
+              refused ? "refused" : "failed", accepted ? "from" : "to",
+              host ? host : "?", port ? port : "?", reason));
+
+  tls_log_errors(3, "TLS handshake", 0);
+}
+
 su_inline
 int tls_post_connection_check(tport_t *self, tls_t *tls)
 {
@@ -1397,6 +1441,10 @@ int tls_connect(su_root_magic_t *magic, su_wait_t *w, tport_t *self)
 	  self->tp_verified = tls->x509_verified;
 	  self->tp_subjects = tls->subjects;
 
+          if (self->tp_accepted)
+            tls_log_accepted(tls->con, self->tp_canon ? self->tp_canon : self->tp_host,
+                             self->tp_port);
+
 	  if (tport_has_queued(self))
             tport_send_event(self);
           else
@@ -1421,13 +1469,9 @@ int tls_connect(su_root_magic_t *magic, su_wait_t *w, tport_t *self)
            peer's handshake_failure / certificate_required alert is visible, and
            without it a peer that requires client authentication (mutual TLS)
            just presents as an unexplained transport failure. */
-        SU_DEBUG_1(("%s(%p): TLS handshake failed %s %s:%s (SSL_get_error %d)\n",
-                    __func__, (void *)self,
-                    self->tp_accepted ? "from" : "to",
-                    self->tp_canon ? self->tp_canon : (self->tp_host ? self->tp_host : "?"),
-                    self->tp_port ? self->tp_port : "?",
-                    status));
-        tls_log_errors(1, "TLS setup failed", 0);
+        tls_log_handshake_error(self->tp_accepted,
+                                self->tp_canon ? self->tp_canon : self->tp_host,
+                                self->tp_port, status);
         break;
     }
   }

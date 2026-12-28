@@ -1,5 +1,6 @@
 #include <switch.h>
 #include "ws.h"
+#include "tport_tls.h"
 #include <openssl/evp.h>
 #include <pthread.h>
 
@@ -627,6 +628,22 @@ static int setup_socket(ws_socket_t sock)
 #endif
 
 
+/** Numeric address of the peer, "?" when it is unknown. Keeps errno. */
+static void ws_peer_name(wsh_t *wsh, char *host, size_t hostlen, char *port, size_t portlen)
+{
+	struct sockaddr_storage ss;
+	socklen_t len = sizeof ss;
+	int e = errno;
+
+	if (getpeername(wsh->sock, (struct sockaddr *)&ss, &len) != 0 ||
+	    getnameinfo((struct sockaddr *)&ss, len, host, hostlen, port, portlen,
+			NI_NUMERICHOST | NI_NUMERICSERV) != 0) {
+		snprintf(host, hostlen, "?");
+		snprintf(port, portlen, "?");
+	}
+	errno = e;
+}
+
 int establish_logical_layer(wsh_t *wsh)
 {
 
@@ -640,6 +657,7 @@ int establish_logical_layer(wsh_t *wsh)
 
 	if (wsh->secure && !wsh->secure_established) {
 		int code;
+		char host[NI_MAXHOST], port[NI_MAXSERV];
 
 		if (!wsh->ssl) {
 			wsh->ssl = SSL_new(wsh->ssl_ctx);
@@ -654,17 +672,19 @@ int establish_logical_layer(wsh_t *wsh)
 
 			if (code == 1) {
 				wsh->secure_established = 1;
+				ws_peer_name(wsh, host, sizeof host, port, sizeof port);
+				tls_log_accepted(wsh->ssl, host, port);
 				break;
 			}
 
-			if (code == 0) {
-				return -1;
-			}
-
-			if (code < 0) {
+			{
 				int ssl_err = SSL_get_error(wsh->ssl, code);
-				if (!SSL_WANT_READ_WRITE(ssl_err)) {
-					wss_error(wsh, ssl_err, "establish_logical_layer: SSL_accept");
+				if (code == 0 || !SSL_WANT_READ_WRITE(ssl_err)) {
+					ws_peer_name(wsh, host, sizeof host, port, sizeof port);
+					tls_log_handshake_error(1, host, port, ssl_err);
+					/* Called again until closed: fail, and log, only once */
+					wsh->sanity = 0;
+					errno = EIO;
 					return -1;
 				}
 			}

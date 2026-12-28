@@ -70,6 +70,7 @@ typedef struct tport_ws_primary_s {
   const SSL_METHOD *ssl_method;
   /* Files ssl_ctx was built from, to rebuild it on reload */
   char *ws_key, *ws_cert, *ws_chain, *ws_ciphers;
+  unsigned ws_tls_version;	/* TPTLS_VERSION_* accepted */
   /* New context prepared by a reload, until it is swapped in */
   SSL_CTX *ws_reload_ctx;
   unsigned ws_secure:1;
