@@ -480,8 +480,8 @@ static SSL_CTX *tport_ws_ssl_ctx(tport_ws_primary_t *wspri)
   SSL_CTX_set_options(ctx, SSL_OP_NO_SSLv2);
   /* Disable SSLv3 */
   SSL_CTX_set_options(ctx, SSL_OP_NO_SSLv3);
-  if (!(wspri->ws_tls_version & TPTLS_VERSION_TLSv1))
-    SSL_CTX_set_options(ctx, SSL_OP_NO_TLSv1);
+  /* Never TLS 1.0 on wss: callers pass one tag for tls and wss */
+  SSL_CTX_set_options(ctx, SSL_OP_NO_TLSv1);
   if (!(wspri->ws_tls_version & TPTLS_VERSION_TLSv1_1))
     SSL_CTX_set_options(ctx, SSL_OP_NO_TLSv1_1);
   if (!(wspri->ws_tls_version & TPTLS_VERSION_TLSv1_2))

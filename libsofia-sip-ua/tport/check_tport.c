@@ -1809,7 +1809,8 @@ START_TEST(tport_5_1)
   tport_t *mr;
 
   S2_CASE("tport-5.1", "TLS floor lowered on purpose",
-	  "TPTAG_TLS_VERSION with TLS 1.0 accepts a TLS 1.0 client");
+	  "TPTAG_TLS_VERSION with TLS 1.0 and 1.1 accepts both on TLS, "
+	  "and only TLS 1.1 on WSS");
 
   mr = tport_tcreate((tp_stack_t *)stack_class, stack_class,
 		     s2base->root, TAG_END());
@@ -1818,10 +1819,12 @@ START_TEST(tport_5_1)
 		     TPTAG_TLS_VERSION(TPTLS_VERSION_TLSv1 |
 				       TPTLS_VERSION_TLSv1_1 |
 				       TPTLS_VERSION_TLSv1_2),
-		     TPTAG_TLS_CIPHERS("ALL@SECLEVEL=0"),
+		     TPTAG_TLS_CIPHERS("ECDHE+AES:DHE+AES:kRSA+AES@SECLEVEL=0"),
 		     TAG_END());
 
-  ck_assert_int_eq(handshake(p, port, TLS1_VERSION, "ALL:@SECLEVEL=0"), 0);
+  ck_assert_int_eq(handshake(p, port, TLS1_VERSION, "ALL:@SECLEVEL=0"),
+		   p == WSS ? SSL_R_TLSV1_ALERT_PROTOCOL_VERSION : 0);
+  ck_assert_int_eq(handshake(p, port, TLS1_1_VERSION, "ALL:@SECLEVEL=0"), 0);
   ck_assert_int_eq(handshake(p, port, TLS1_2_VERSION, "ALL"), 0);
 
   wait_no_secondaries(mr, 3000);
