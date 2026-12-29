@@ -848,8 +848,8 @@ void tls_log_accepted(SSL *ssl, char const *host, char const *port)
 
 /** Log a handshake that did not complete: one line at level 1.
  *
- * "refused" needs a reason from OpenSSL; a peer that just goes away, like a
- * TCP health check, is only "failed". Drains the OpenSSL error queue.
+ * "refused" needs a reason from our own OpenSSL; a peer that goes away or sends
+ * an alert is only "failed". Drains the OpenSSL error queue.
  */
 void tls_log_handshake_error(int accepted, char const *host, char const *port,
                              int ssl_error)
@@ -858,7 +858,8 @@ void tls_log_handshake_error(int accepted, char const *host, char const *port,
   unsigned long err = ERR_get_error();
   char const *reason = err ? ERR_reason_error_string(err) : NULL;
 
-  refused = accepted && err;
+  refused = accepted && err &&
+    ERR_GET_REASON(err) < SSL_AD_REASON_OFFSET; /* above: alerts from the peer */
 #ifdef SSL_R_UNEXPECTED_EOF_WHILE_READING
   if (ERR_GET_REASON(err) == SSL_R_UNEXPECTED_EOF_WHILE_READING)
     refused = 0;

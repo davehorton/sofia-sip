@@ -1734,6 +1734,7 @@ START_TEST(tport_5_0)
   char const *port;
   tport_t *mr;
   struct peer pe[1];
+  SSL_CTX *ctx;
 
   S2_CASE("tport-5.0", "TLS 1.2 floor with forward-secret ciphers",
 	  "Older versions and static-RSA key exchange are refused with the "
@@ -1777,6 +1778,21 @@ START_TEST(tport_5_0)
   peer_close(pe);
   pump(500);
   ck_assert_int_eq(count("TLS handshake refused"), 0);
+
+  /* Nor is a client that rejects our certificate */
+  ctx = SSL_CTX_new(TLS_client_method());
+  fail_unless(ctx != NULL);
+  SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+  fail_unless(SSL_CTX_set_max_proto_version(ctx, TLS1_2_VERSION) == 1);
+  logged[0] = '\0';
+  fail_unless(peer_open(pe, p, port, ctx) != 0);
+  ERR_clear_error();
+  pump(100);
+  peer_close(pe);
+  pump(500);
+  SSL_CTX_free(ctx);
+  ck_assert_int_eq(count("TLS handshake refused"), 0);
+  ck_assert_int_eq(count("TLS handshake failed from 127.0.0.1:"), 1);
 
   su_log_redirect(tport_log, NULL, NULL);
   su_log_set_level(tport_log, level);
