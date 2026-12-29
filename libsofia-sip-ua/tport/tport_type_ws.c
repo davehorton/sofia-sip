@@ -480,8 +480,12 @@ static SSL_CTX *tport_ws_ssl_ctx(tport_ws_primary_t *wspri)
   SSL_CTX_set_options(ctx, SSL_OP_NO_SSLv2);
   /* Disable SSLv3 */
   SSL_CTX_set_options(ctx, SSL_OP_NO_SSLv3);
-  /* Disable TLSv1 */
+  /* Never TLS 1.0 on wss: callers pass one tag for tls and wss */
   SSL_CTX_set_options(ctx, SSL_OP_NO_TLSv1);
+  if (!(wspri->ws_tls_version & TPTLS_VERSION_TLSv1_1))
+    SSL_CTX_set_options(ctx, SSL_OP_NO_TLSv1_1);
+  if (!(wspri->ws_tls_version & TPTLS_VERSION_TLSv1_2))
+    SSL_CTX_set_options(ctx, SSL_OP_NO_TLSv1_2);
   /* Disable Compression CRIME (Compression Ratio Info-leak Made Easy) */
   SSL_CTX_set_options(ctx, SSL_OP_NO_COMPRESSION);
   
@@ -581,6 +585,7 @@ static int tport_ws_init_primary_secure(tport_primary_t *pri,
   const char *key = NULL;
   const char *chain = NULL;
   char const *tls_ciphers = NULL;
+  unsigned tls_version = TPTLS_VERSION_TLSv1_1 | TPTLS_VERSION_TLSv1_2;
 
   //char *homedir;
   //char *tbf = NULL;
@@ -596,6 +601,7 @@ static int tport_ws_init_primary_secure(tport_primary_t *pri,
     TPTAG_TLS_CERTIFICATE_FILE_REF(tls_certificate_file),
     TPTAG_TLS_CERTIFICATE_CHAIN_FILE_REF(tls_chain_file),
     TPTAG_TLS_CIPHERS_REF(tls_ciphers),
+    TPTAG_TLS_VERSION_REF(tls_version),
 	  TAG_END());
 
   if( NULL != tls_key_file ) {
@@ -654,6 +660,7 @@ static int tport_ws_init_primary_secure(tport_primary_t *pri,
   wspri->ws_cert = su_strdup(pri->pri_home, cert);
   wspri->ws_chain = su_strdup(pri->pri_home, chain);
   wspri->ws_ciphers = su_strdup(pri->pri_home, tls_ciphers);
+  wspri->ws_tls_version = tls_version;
 
   if (!(wspri->ssl_ctx = tport_ws_ssl_ctx(wspri)))
     goto done;

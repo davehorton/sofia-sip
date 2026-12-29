@@ -41,6 +41,8 @@
 
 #include "tport_internal.h"
 
+#include <openssl/ssl.h>
+
 SOFIA_BEGIN_DECLS
 
 #define TLS_MAX_HOSTS (16)
@@ -100,6 +102,9 @@ void tls_reload_commit(tls_t *tls_master, tls_t *fresh);
 void tls_free(tls_t *tls);
 int tls_get_socket(tls_t *tls);
 void tls_log_errors(unsigned level, char const *s, unsigned long e);
+void tls_log_accepted(SSL *ssl, char const *host, char const *port);
+void tls_log_handshake_error(int accepted, char const *host, char const *port,
+                             int ssl_error);
 ssize_t tls_read(tls_t *tls);
 void *tls_read_buffer(tls_t *tls, size_t N);
 int tls_want_read(tls_t *tls, int events);
